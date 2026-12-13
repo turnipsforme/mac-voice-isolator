@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -43,6 +44,11 @@ constexpr const char* kAppBundleID = "agency.prompt-digital.VoiceIsolator";
 // (a CFNumber). The app listens to it and only opens the real microphone
 // while it is above zero, so macOS shows the mic as in use only during calls.
 constexpr AudioObjectPropertySelector kActiveUsersSelector = 'viUs';
+
+// Custom property on the plug-in object (a CFNumber, settable): 1 removes the
+// device from the system's lists, 0 brings it back. The app sets it when noise
+// cancelling is turned off/on. After a coreaudiod restart the device is visible.
+constexpr AudioObjectPropertySelector kHiddenSelector = 'viHd';
 
 AudioStreamBasicDescription FloatFormat()
 {
@@ -228,6 +234,28 @@ std::shared_ptr<aspl::Driver> CreateDriver()
 
     auto plugin = std::make_shared<aspl::Plugin>(context);
     plugin->AddDevice(device);
+
+    // The plug-in owns this property, so it holds the plug-in weakly (no cycle).
+    std::weak_ptr<aspl::Plugin> weakPlugin = plugin;
+    plugin->RegisterCustomProperty(kHiddenSelector,
+        std::function<CFPropertyListRef()>([weakPlugin, device]() -> CFPropertyListRef {
+            auto p = weakPlugin.lock();
+            int hidden = p && !p->HasDevice(device) ? 1 : 0;
+            return CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &hidden);
+        }),
+        std::function<void(CFPropertyListRef)>([weakPlugin, device](CFPropertyListRef value) {
+            auto p = weakPlugin.lock();
+            if (!p || !value || CFGetTypeID(value) != CFNumberGetTypeID()) {
+                return;
+            }
+            int hidden = 0;
+            CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberIntType, &hidden);
+            if (hidden && p->HasDevice(device)) {
+                p->RemoveDevice(device);
+            } else if (!hidden && !p->HasDevice(device)) {
+                p->AddDevice(device);
+            }
+        }));
 
     return std::make_shared<aspl::Driver>(context, plugin);
 }

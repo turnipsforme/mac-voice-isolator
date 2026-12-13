@@ -1,11 +1,40 @@
 import AVFoundation
+import CReuse
 import CSherpaOnnx
 import Foundation
 
-/// Thin Swift wrapper over sherpa-onnx's streaming speech denoiser. The same API
-/// drives both models the app uses:
-///   - DPDFNet (48 kHz): removes background noise.
-///   - VoxLock (16 kHz): keeps one enrolled voice and removes other voices.
+/// NVIDIA Real-time RE-USE (Engine/hush-core): removes background noise.
+/// Not thread-safe: create it on any thread, then use it on one thread.
+final class ReuseDenoiser {
+    private let handle: OpaquePointer
+    let quality: Quality
+    var sampleRate: Int { quality.preset.rate }
+    /// Current worker count. Call on the thread that runs `process`.
+    var workerThreads: Int { Int(reuse_worker_threads(handle)) }
+
+    /// Picks its worker-thread count by timing a few frames, so it takes up to ~1 s.
+    init?(model: URL, quality: Quality) {
+        let p = quality.preset
+        guard let h = reuse_create(model.path, UInt32(p.layers), UInt32(p.rate), 0) else { return nil }
+        handle = h
+        self.quality = quality
+    }
+
+    deinit { reuse_destroy(handle) }
+
+    /// Input and output at `sampleRate`. Returns [] while the first frame fills, or on error.
+    func process(_ samples: [Float]) -> [Float] {
+        var n = 0
+        let out = samples.withUnsafeBufferPointer { reuse_process(handle, $0.baseAddress, $0.count, &n) }
+        guard let out, n > 0 else { return [] }
+        return Array(UnsafeBufferPointer(start: out, count: n))
+    }
+
+    func reset() { reuse_reset(handle) }
+}
+
+/// Thin Swift wrapper over sherpa-onnx's streaming speech denoiser, used for
+/// VoxLock (16 kHz): keeps one enrolled voice and removes other voices.
 /// Not thread-safe: create and use each instance on one thread.
 final class StreamingDenoiser {
     private let handle: OpaquePointer
@@ -29,20 +58,6 @@ final class StreamingDenoiser {
         guard let h = SherpaOnnxCreateOnlineSpeechDenoiser(&config) else { return nil }
         handle = h
         modelSampleRate = Int(SherpaOnnxOnlineSpeechDenoiserGetSampleRate(h))
-    }
-
-    /// DPDFNet's streaming output lags its input by exactly this many samples
-    /// (40 ms at 48 kHz), whatever the chunk size. Measured; a test guards it.
-    static let noiseModelDelaySamples = 1920
-
-    /// Note: sherpa-onnx's `dpdfnet.attenuation_limit_db` only works offline;
-    /// the streaming denoiser ignores it. Use `DelayedDryMix` instead.
-    static func noiseSuppressor(model: URL) -> StreamingDenoiser? {
-        StreamingDenoiser { config, owned in
-            let p = strdup(model.path)!
-            owned.append(p)
-            config.model.dpdfnet.model = UnsafePointer(p)
-        }
     }
 
     static func voiceIsolator(enrollModel: URL, chunkModel: URL, threads: Int) -> StreamingDenoiser? {
@@ -84,87 +99,6 @@ final class StreamingDenoiser {
 
     func reset() {
         SherpaOnnxOnlineSpeechDenoiserReset(handle)
-    }
-}
-
-/// Mixes the unprocessed signal back in under a streaming model's output, at
-/// `gain`, delayed to line up sample-exactly with what the model returns. Push
-/// exactly what is fed to the model and mix exactly what comes out. Aligned,
-/// this caps how far the model can pull anything down at 20*log10(gain) dB.
-///
-/// With `speechGated`, the floor is only there while the user is talking: it
-/// opens on frames where the model keeps a fair part of the input (speech,
-/// even under loud noise; noise alone it cuts by 30 dB and more), holds through `holdSeconds` of ducked frames (the
-/// model pushing the voice down under a knock), then fades out, so noise in
-/// pauses and noise on its own is removed completely, as without the floor.
-struct DelayedDryMix {
-    let gain: Float
-    let delay: Int
-    let speechGated: Bool
-    private var dry: [Float]
-    private var head = 0
-
-    // Speech gate.
-    static let frame = 480                      // 10 ms
-    static let holdSeconds = 0.5
-    // Speech: the model keeps at least -20 dB of the input. Noise alone it cuts
-    // by 30-60 dB; voice under loud steady noise, or ducked, sits in between.
-    static let speechRatio: Float = 0.01
-    static let minSpeechEnergy: Float = 1e-6    // per sample, -60 dBFS
-    private var gate: Float = 0
-    private var holdLeft = 0
-    private let hold = Int(holdSeconds * 48000)
-    private let attackStep: Float = 1 / (0.01 * 48000)   // open in 10 ms
-    private let releaseStep: Float = 1 / (0.2 * 48000)   // close in 200 ms
-
-    init(gain: Float, delay: Int, speechGated: Bool = false) {
-        self.gain = gain
-        self.delay = delay
-        self.speechGated = speechGated
-        dry = [Float](repeating: 0, count: delay)
-    }
-
-    mutating func push(_ samples: [Float]) {
-        dry.append(contentsOf: samples)
-    }
-
-    mutating func mix(_ wet: [Float]) -> [Float] {
-        let n = min(wet.count, dry.count - head)
-        var out = wet
-        var start = 0
-        while start < n {
-            let end = min(n, start + Self.frame)
-            if speechGated {
-                var ew: Float = 0, ed: Float = 0
-                for i in start..<end {
-                    ew += wet[i] * wet[i]
-                    let d = dry[head + i]
-                    ed += d * d
-                }
-                let speech = ew >= Self.speechRatio * ed && ew >= Self.minSpeechEnergy * Float(end - start)
-                holdLeft = speech ? hold : max(0, holdLeft - (end - start))
-            }
-            let target: Float = !speechGated || holdLeft > 0 ? 1 : 0
-            for i in start..<end {
-                if gate < target { gate = min(target, gate + attackStep) }
-                else if gate > target { gate = max(target, gate - releaseStep) }
-                out[i] += gain * gate * dry[head + i]
-            }
-            start = end
-        }
-        head += n
-        if head >= 48000 {
-            dry.removeFirst(head)
-            head = 0
-        }
-        return out
-    }
-
-    mutating func reset() {
-        dry = [Float](repeating: 0, count: delay)
-        head = 0
-        gate = 0
-        holdLeft = 0
     }
 }
 

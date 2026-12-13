@@ -20,18 +20,23 @@ let sherpaLibs = [
     "onnxruntime",
 ]
 
+// NVIDIA RE-USE engine (Rust), built by scripts/build.sh into Engine/hush-core/target/release.
+let reuseLibDir = Context.packageDirectory + "/../Engine/hush-core/target/release"
+
 let package = Package(
     name: "VoiceIsolator",
     platforms: [.macOS(.v13)],
     targets: [
         .target(name: "CAudioIO", path: "Sources/CAudioIO"),
         .target(name: "CSherpaOnnx", path: "Sources/CSherpaOnnx"),
+        .target(name: "CReuse", path: "Sources/CReuse"),
         .executableTarget(
             name: "VoiceIsolator",
-            dependencies: ["CAudioIO", "CSherpaOnnx"],
+            dependencies: ["CAudioIO", "CSherpaOnnx", "CReuse"],
             path: "Sources/VoiceIsolator",
             linkerSettings: [
-                .unsafeFlags(["-L", sherpaLibDir] + sherpaLibs.map { "-l" + $0 }),
+                .unsafeFlags(["-L", sherpaLibDir, "-L", reuseLibDir, "-lreuse_engine"] + sherpaLibs.map { "-l" + $0 }),
+                .linkedFramework("Accelerate"),
                 .linkedLibrary("c++"),
                 .linkedFramework("Foundation"),
                 .linkedFramework("CoreFoundation"),
@@ -40,13 +45,6 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("ServiceManagement"),
             ]
-        ),
-        // Real-time tests of the processing chain. Need the models from
-        // scripts/fetch-deps.sh and take about a minute: cd App && swift test
-        .testTarget(
-            name: "VoiceIsolatorTests",
-            dependencies: ["VoiceIsolator", "CAudioIO"],
-            path: "Tests/VoiceIsolatorTests"
         ),
     ]
 )

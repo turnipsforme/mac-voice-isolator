@@ -8,7 +8,9 @@ downloads, and release builds include, the following third-party components.
 | [libASPL](https://github.com/gavv/libASPL) v3.1.2 | Virtual microphone driver framework | MIT, Copyright (c) Victor Gaydov and contributors |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) v2.0.3 | Streaming model runtime (C API, static libraries) | Apache-2.0 |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) (bundled in sherpa-onnx) | Neural network inference | MIT, Copyright (c) Microsoft Corporation |
-| [DPDFNet](https://github.com/ceva-ip/DPDFNet) (`dpdfnet2_48khz_hr.onnx`) | Background noise removal model | Apache-2.0 |
+| [Hush AI](https://github.com/alshell7/hush-ai) `hush-core` 1.2.1, trimmed (`Engine/hush-core`) | RE-USE inference engine | Apache-2.0, Copyright 2026 Hush AI contributors (grew from [re-use-rs](https://github.com/altunenes/re-use-rs) by altunenes, MIT OR Apache-2.0). Hush AI's NOTICE: `Engine/hush-core/NOTICE.hush-ai` |
+| [NVIDIA Real-time RE-USE](https://huggingface.co/nvidia/Real-time_RE-USE) weights, revision 4c0c186 (`reuse.safetensors`) | Background noise removal model | **NVIDIA One-Way Noncommercial License** ([copy](licenses/NVIDIA-One-Way-Noncommercial-License.txt)): non-commercial research and educational use only |
+| Rust crates used by the engine: eyre, hound, rayon, realfft, safetensors, libc | | MIT OR Apache-2.0 |
 | [VoxLock](https://github.com/arbazsiddiqui/voxlock) (`enroll.onnx`, `chunk_int8.onnx`) | Target-speaker voice isolation model | Apache-2.0 |
 | `sherpa-onnx-c-api.h` (vendored in `App/Sources/CSherpaOnnx`) | C API header | Apache-2.0 |
 

@@ -19,6 +19,7 @@ jobs:
             Vendor
             App/Vendor
             .downloads
+            Engine/hush-core/target
           key: deps-${{ hashFiles('scripts/fetch-deps.sh') }}
 
       - name: Tools
@@ -34,8 +35,16 @@ jobs:
             -framework AudioToolbox -o /tmp/ring_test
           /tmp/ring_test
 
+      - name: Auto quality test
+        run: |
+          swiftc Tests/auto_quality/main.swift App/Sources/VoiceIsolator/SystemLoad.swift -o /tmp/auto_quality
+          /tmp/auto_quality
+
       - name: Build driver and app
         run: scripts/build.sh
+
+      - name: RE-USE engine test (real weights)
+        run: cd Engine/hush-core && cargo test --release
 
       - name: Check bundles
         run: |

@@ -12,11 +12,7 @@ DRIVER="VoiceIsolator.driver"
 xattr -dr com.apple.quarantine "$APP" "$DRIVER" 2>/dev/null || true
 
 echo "==> Installing driver to /Library/Audio/Plug-Ins/HAL (admin password needed)"
-sudo rm -rf "/Library/Audio/Plug-Ins/HAL/$DRIVER"
-sudo cp -R "$DRIVER" /Library/Audio/Plug-Ins/HAL/
-sudo chown -R root:wheel "/Library/Audio/Plug-Ins/HAL/$DRIVER"
-echo "==> Restarting the audio system (sound drops out for a second)"
-sudo killall coreaudiod || true
+sudo "$APP/Contents/Resources/driver.sh" install "$DRIVER"
 sleep 2
 
 echo "==> Installing app to /Applications"
@@ -30,7 +26,3 @@ open "/Applications/$APP"
 echo
 echo "Done. Click the waveform icon in the menu bar, train your voice,"
 echo "then pick \"Voice Isolator Microphone\" as the mic in your call app."
-echo
-echo "To uninstall later (app, virtual mic driver and voice sample), run:"
-echo "  \"$PWD/uninstall.sh\""
-echo "Keep this folder for that, or download the release zip again."

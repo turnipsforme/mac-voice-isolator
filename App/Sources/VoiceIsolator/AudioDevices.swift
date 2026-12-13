@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -62,11 +63,15 @@ enum AudioDevices {
     }
 
     /// The mic to capture from. `uid` empty means "follow the system default".
-    /// When the system default is our own virtual mic, falls back to another
-    /// input so the app never records its own output.
-    static func resolveInput(uid: String) -> AudioDevice? {
+    /// When the system default is our own virtual mic, uses `whenDefaultIsVirtual`,
+    /// then another input, so the app never records its own output.
+    static func resolveInput(uid: String, whenDefaultIsVirtual: String = "") -> AudioDevice? {
         let inputs = inputs()
         if !uid.isEmpty, let match = inputs.first(where: { $0.uid == uid }) {
+            return match
+        }
+        if !whenDefaultIsVirtual.isEmpty, let def = defaultInputID(), def == virtualMic()?.id,
+           let match = inputs.first(where: { $0.uid == whenDefaultIsVirtual }) {
             return match
         }
         if let def = defaultInputID(), let match = inputs.first(where: { $0.id == def }) {
@@ -77,7 +82,7 @@ enum AudioDevices {
             ?? inputs.first
     }
 
-    private static func stringProperty(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+    static func stringProperty(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
         var address = AudioObjectPropertyAddress(
             mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -159,7 +164,13 @@ extension AudioDevices {
     /// Number of call apps listening to the virtual mic, or nil when the
     /// installed driver is too old to report it.
     static func virtualMicUsers(_ device: AudioDeviceID) -> Int? {
-        var address = activeUsersAddress
+        numberProperty(device, activeUsersAddress)
+    }
+
+    /// A CFNumber custom property of one of the driver's objects, nil if it has none.
+    static func numberProperty(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress) -> Int? {
+        var address = address
+        let device = object
         guard AudioObjectHasProperty(device, &address) else { return nil }
         var value: Unmanaged<CFPropertyList>?
         var size = UInt32(MemoryLayout<Unmanaged<CFPropertyList>?>.size)
@@ -190,5 +201,164 @@ final class VirtualMicUsageWatcher {
         if let block {
             AudioObjectRemovePropertyListenerBlock(device, &address, DispatchQueue.main, block)
         }
+    }
+}
+
+// MARK: - Hiding the virtual mic, default input
+
+extension AudioDevices {
+    static let driverBundleID = "agency.prompt-digital.VoiceIsolator.Driver"
+
+    /// The driver's plug-in object, present even while the virtual mic is hidden.
+    static func driverPlugin() -> AudioObjectID? {
+        var bundleID = driverBundleID as CFString
+        var plugin = AudioObjectID(kAudioObjectUnknown)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateBundleIDToPlugIn,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        // The bundle ID goes in as the qualifier; the plug-in's ID comes back as the data.
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let err = withUnsafeMutablePointer(to: &bundleID) { qualifier in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject), &address,
+                UInt32(MemoryLayout<CFString>.size), qualifier, &size, &plugin)
+        }
+        return err == noErr && plugin != kAudioObjectUnknown ? plugin : nil
+    }
+
+    private static let hiddenAddress = AudioObjectPropertyAddress(
+        mSelector: AudioObjectPropertySelector(0x7669_4864), // 'viHd'
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+
+    /// Whether the installed driver supports hiding (1.2 and later).
+    static func canHideVirtualMic() -> Bool {
+        guard let plugin = driverPlugin() else { return false }
+        var address = hiddenAddress
+        return AudioObjectHasProperty(plugin, &address)
+    }
+
+    /// Whether the driver has the virtual mic hidden right now (it stays hidden if the app quit).
+    static func isVirtualMicHidden() -> Bool {
+        driverPlugin().flatMap { numberProperty($0, hiddenAddress) } == 1
+    }
+
+    /// Removes the virtual mic from every app's mic list, or brings it back.
+    /// Returns false when the installed driver is too old to do it.
+    @discardableResult
+    static func setVirtualMicHidden(_ hidden: Bool) -> Bool {
+        guard let plugin = driverPlugin() else { return false }
+        var address = hiddenAddress
+        guard AudioObjectHasProperty(plugin, &address) else { return false }
+        let number = NSNumber(value: hidden ? 1 : 0)
+        var value = Unmanaged<CFPropertyList>.passUnretained(number)
+        return AudioObjectSetPropertyData(
+            plugin, &address, 0, nil, UInt32(MemoryLayout<Unmanaged<CFPropertyList>>.size), &value) == noErr
+    }
+
+    /// Makes `device` the system's default microphone. Apps set to "System default"
+    /// (Zoom, Meet in Chrome, FaceTime, ...) follow it.
+    @discardableResult
+    static func setDefaultInput(_ device: AudioDeviceID) -> Bool {
+        var id = device
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectSetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+            UInt32(MemoryLayout<AudioDeviceID>.size), &id) == noErr
+    }
+
+    /// Whether some process is doing I/O on the device right now.
+    static func isRunningSomewhere(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) == noErr && running != 0
+    }
+}
+
+// MARK: - Which apps are using a microphone
+
+/// An app (not this one) that is recording from a microphone.
+struct MicUser: Hashable {
+    let bundleID: String
+    let name: String
+    /// True when it records from the Voice Isolator Microphone.
+    let usesVirtualMic: Bool
+}
+
+extension AudioDevices {
+    /// Apps recording from any microphone right now. Needs macOS 14; empty before.
+    /// Helper processes (Chrome Helper, ...) are reported as their app.
+    static func micUsers(virtualMic: AudioDeviceID?) -> [MicUser] {
+        guard #available(macOS 14, *) else { return [] }
+        let me = getpid()
+        var users: [String: MicUser] = [:]
+        for process in objectList(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
+            var running: UInt32 = 0
+            var pid: pid_t = 0
+            guard scalar(process, kAudioProcessPropertyIsRunningInput, &running), running != 0,
+                  scalar(process, kAudioProcessPropertyPID, &pid), pid != me,
+                  let app = owningApp(pid: pid, bundleID: stringProperty(process, kAudioProcessPropertyBundleID))
+            else { continue }
+            let devices = objectList(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput)
+            // Unknown device lists (empty) count as ours, so the app never nags by mistake.
+            // One app can have several recording processes; any on a real mic counts.
+            let onlyVirtual = devices.allSatisfy { $0 == virtualMic }
+            let previous = users[app.bundleID]
+            users[app.bundleID] = MicUser(
+                bundleID: app.bundleID, name: app.name,
+                usesVirtualMic: onlyVirtual && (previous?.usesVirtualMic ?? true))
+        }
+        return Array(users.values)
+    }
+
+    /// FaceTime and phone calls record from a system daemon, not the app.
+    private static let daemonApps = ["com.apple.avconferenced": "com.apple.FaceTime"]
+
+    /// The outermost .app that `pid` belongs to; nil for plain daemons.
+    private static func owningApp(pid: pid_t, bundleID: String?) -> (bundleID: String, name: String)? {
+        if let bundleID, let appID = daemonApps[bundleID],
+           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: appID) {
+            return (appID, FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: ""))
+        }
+        guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL ?? executableURL(pid) else { return nil }
+        let parts = url.pathComponents
+        guard let i = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
+        let appURL = URL(fileURLWithPath: NSString.path(withComponents: Array(parts[...i])))
+        guard let bundle = Bundle(url: appURL), let id = bundle.bundleIdentifier else { return nil }
+        let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? appURL.deletingPathExtension().lastPathComponent
+        return (id, name)
+    }
+
+    private static func executableURL(_ pid: pid_t) -> URL? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return URL(fileURLWithPath: String(cString: buffer))
+    }
+
+    private static func objectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                                   scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &ids) == noErr else { return [] }
+        return Array(ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+    }
+
+    private static func scalar<T: FixedWidthInteger>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr
     }
 }

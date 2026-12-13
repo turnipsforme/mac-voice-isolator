@@ -36,7 +36,8 @@ jobs:
           cp -R build/driver/VoiceIsolator.driver "dist/$PKG/"
           cp scripts/install-release.sh "dist/$PKG/install.sh"
           cp scripts/uninstall.sh "dist/$PKG/uninstall.sh"
-          cp LICENSE THIRD_PARTY_NOTICES.md "dist/$PKG/"
+          cp scripts/driver.sh "dist/$PKG/driver.sh"
+          cp LICENSE THIRD_PARTY_NOTICES.md licenses/NVIDIA-One-Way-Noncommercial-License.txt "dist/$PKG/"
           chmod +x "dist/$PKG/"*.sh
           (cd dist && ditto -c -k --keepParent "$PKG" "$PKG.zip")
           echo "ZIP=dist/$PKG.zip" >> "$GITHUB_ENV"
@@ -50,6 +51,8 @@ jobs:
             --notes "Apple Silicon build for macOS 13 or later.
 
           **Install:** unzip, then in Terminal run \`./install.sh\` from the unzipped folder. It asks for your password once to install the virtual microphone driver.
+
+          Noise removal uses NVIDIA's Real-time RE-USE weights, included under the NVIDIA One-Way Noncommercial License (NVIDIA-One-Way-Noncommercial-License.txt in the zip): non-commercial research and educational use only.
 
           The app is not notarized by Apple. The install script clears the download quarantine flag so macOS lets it open.
 
