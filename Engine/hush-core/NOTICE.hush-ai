@@ -1,0 +1,89 @@
+Hush AI
+Copyright 2026 Hush AI contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE), except for
+the parts listed below.
+
+------------------------------------------------------------------------------------------
+Voice models (not in this repository)
+
+DeepFilterNet 3. The app downloads DeepFilterNet3_onnx.tar.gz (SHA-256
+c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616) from
+https://huggingface.co/alshell7/hush-ai/resolve/main/models/DeepFilterNet3_onnx-v0.5.6.tar.gz,
+or from the DeepFilterNet repository at tag v0.5.6
+(https://raw.githubusercontent.com/Rikorose/DeepFilterNet/v0.5.6/models/DeepFilterNet3_onnx.tar.gz).
+The file is part of that repository, which is licensed
+under MIT OR Apache-2.0 (LICENSE, LICENSE-MIT and LICENSE-APACHE at its root; Copyright (c)
+2021 Hendrik Schröter). The repository does not give the model a separate license.
+DeepFilterNet 3 is described in Schröter et al., "DeepFilterNet: Perceptually Motivated
+Real-Time Speech Enhancement" (https://arxiv.org/abs/2305.08227).
+
+NVIDIA Real-time RE-USE. The app downloads NVIDIA Real-time RE-USE weights
+(model.safetensors, revision 4c0c186) from https://huggingface.co/alshell7/hush-ai or
+https://huggingface.co/nvidia/Real-time_RE-USE.
+They are licensed by NVIDIA under the NVIDIA One-Way Noncommercial License
+(https://github.com/NVlabs/HMAR/blob/main/LICENSE): non-commercial research and
+educational use only. The app shows this license and asks the user to accept it before
+the download.
+
+The sample recording in site/public/samples (noisy.mp3) comes from the same NVIDIA
+repository, and hush.mp3 is that recording processed by Hush AI. Both are under the
+NVIDIA One-Way Noncommercial License; see site/public/samples/LICENSE.
+
+------------------------------------------------------------------------------------------
+libDF and tract
+
+crates/hush-core runs DeepFilterNet 3 with libDF (crate deep_filter 0.5.6, from the
+DeepFilterNet repository at tag v0.5.6), licensed under MIT OR Apache-2.0, and with tract
+by Sonos (https://github.com/sonos/tract), licensed under MIT OR Apache-2.0.
+
+------------------------------------------------------------------------------------------
+re-use-rs
+
+The engine in crates/hush-core grew from re-use-rs by altunenes
+(https://github.com/altunenes/re-use-rs), licensed under MIT OR Apache-2.0.
+
+------------------------------------------------------------------------------------------
+Microsoft SysVAD sample
+
+virtual_mic/windows is derived from the SysVAD virtual audio device driver sample in
+https://github.com/microsoft/Windows-driver-samples (commit f4c1ff8), licensed under the
+Microsoft Public License (MS-PL). See virtual_mic/windows/LICENSE-SysVAD.txt.
+
+------------------------------------------------------------------------------------------
+VB-CABLE
+
+On Windows, Hush AI works with VB-CABLE by VB-Audio Software (https://vb-audio.com/Cable/),
+which the user installs separately. Hush AI does not include or distribute VB-CABLE.
+
+------------------------------------------------------------------------------------------
+App libraries for Studio, Meetings and Live Translate
+
+The desktop app uses, among others: Symphonia (audio decoding, MPL-2.0,
+https://github.com/pdeljanov/Symphonia), used unmodified as a library; hound (WAV, Apache-2.0);
+rrule and chrono-tz (repeating calendar events and time zones, MIT OR Apache-2.0); tungstenite
+(WebSocket, MIT OR Apache-2.0); base64 (MIT OR Apache-2.0). Their full license texts ship
+with their source on crates.io.
+
+------------------------------------------------------------------------------------------
+Meeting-app logos
+
+assets/apps holds the logos of Zoom, Google Meet, Microsoft Teams, Slack, Discord, WhatsApp,
+Telegram and Google Calendar from gilbarbara/logos (CC0-1.0), and of OBS Studio and Webex
+from Simple Icons (CC0-1.0). They are trademarks of their owners, shown only to say which
+apps work with Hush AI Microphone. See assets/apps/README.md.
+
+------------------------------------------------------------------------------------------
+Google Gemini Live Translate
+
+Live Translate sends the user's voice to Google's gemini-3.5-live-translate-preview model
+through the Gemini API, with the user's own API key, only while it is on. Google's terms
+and pricing apply (https://ai.google.dev/gemini-api/terms). Hush AI is not affiliated with
+or endorsed by Google.
+
+------------------------------------------------------------------------------------------
+Demo recordings
+
+site/public/samples/demos mixes speech from the VoiceBank-DEMAND / VCTK test set
+(Valentini-Botinhao et al., University of Edinburgh, CC BY 4.0) with CC0 noise from
+Freesound. Full credits: site/public/samples/demos/CREDITS.md.

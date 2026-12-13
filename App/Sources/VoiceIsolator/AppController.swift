@@ -10,10 +10,28 @@ import SwiftUI
 @MainActor
 final class AppController: ObservableObject {
     // Settings (persisted).
-    @Published var isEnabled: Bool { didSet { save(); pushOptions() } }
+    @Published var isEnabled: Bool {
+        didSet {
+            save()
+            // Apps already recording when the user turns this off are left alone: no prompt,
+            // and an "Always" rule doesn't switch it straight back on.
+            if !isEnabled {
+                promptedApps.formUnion(AudioDevices.micUsers(virtualMic: AudioDevices.virtualMic()?.id).map(\.bundleID))
+            }
+            pushOptions()
+            if hideWhenOff { restart() }
+        }
+    }
     @Published var removeNoise: Bool { didSet { save(); pushOptions() } }
     @Published var onlyMyVoice: Bool { didSet { save(); pushOptions() } }
     @Published var chunkMs: Int { didSet { save(); pushOptions() } }
+    /// "auto" or a Quality raw value.
+    @Published var qualityMode: String { didSet { save(); autoQuality = AutoQuality(); pushOptions() } }
+    @Published var hideWhenOff: Bool { didSet { save(); restart() } }
+    @Published var micPrompts: Bool { didSet { save() } }
+    @Published var autoCheckUpdates: Bool { didSet { save() } }
+    @Published private(set) var appRules: [String: String] { didSet { save() } }   // bundle ID -> AppRule
+    @Published private(set) var knownApps: [String: String] { didSet { save() } }  // bundle ID -> name
     @Published var outputGainDB: Double { didSet { save(); pushOptions() } }
     @Published var selectedInputUID: String { didSet { save(); restart() } }
 
@@ -27,6 +45,16 @@ final class AppController: ObservableObject {
     @Published private(set) var inputLevel: Float = 0
     @Published private(set) var outputLevel: Float = 0
     @Published private(set) var cpuLoad: Double = 0
+    @Published private(set) var latency = Latency()
+    /// "Only my voice" is paused by Auto quality because the Mac is busy.
+    @Published private(set) var voicePausedByAuto = false
+    @Published private(set) var virtualMicHidden = AudioDevices.isVirtualMicHidden()
+
+    // Maintenance.
+    @Published private(set) var installedDriverVersion = DriverManager.installedVersion
+    @Published private(set) var driverBusy = false
+    @Published var maintenanceMessage: String?
+    @Published private(set) var availableUpdate: UpdateChecker.Release?
     @Published private(set) var hasVoiceSample = false
     /// True while no call app is using the virtual mic: the real mic is closed.
     @Published private(set) var isIdle = false
@@ -52,9 +80,30 @@ final class AppController: ObservableObject {
     private var usageWatcherDevice: AudioDeviceID = 0
     private var enrollmentWindowOpen = false
     private let defaults = UserDefaults.standard
+    private var autoQuality = AutoQuality()
+    private var cpuUsage = CPUUsage()
+    private var meterTicks = 0
+    private var micWatcher: MicWatcher?
+    private var micUserFirstSeen: [String: Date] = [:]
+    private var promptedApps: Set<String> = []
+
+    struct Latency {
+        var noiseMs: Double?
+        var voiceMs: Double?
+        var totalMs: Double = 0
+        var quality: Quality?
+        var workers = 0
+    }
+
+    static let bundledDriverVersion = DriverManager.bundledVersion
+    var driverNeedsUpdate: Bool {
+        guard let installed = installedDriverVersion, let bundled = Self.bundledDriverVersion else { return false }
+        return bundled.compare(installed, options: .numeric) == .orderedDescending
+    }
 
     var menuBarIcon: String {
         if !isEnabled { return "mic.slash" }
+        if !driverInstalled && virtualMicHidden { return "mic.slash" }
         if errorText != nil || !driverInstalled { return "exclamationmark.triangle" }
         if isIdle { return "waveform.circle" }
         return onlyMyVoice && hasVoiceSample ? "person.wave.2.fill" : "waveform.circle.fill"
@@ -65,6 +114,7 @@ final class AppController: ObservableObject {
         defaults.register(defaults: [
             "isEnabled": true, "removeNoise": true, "onlyMyVoice": false,
             "chunkMs": 40, "outputGainDB": 0.0, "selectedInputUID": "",
+            "qualityMode": "auto", "hideWhenOff": true, "micPrompts": true, "autoCheckUpdates": true,
         ])
         isEnabled = defaults.bool(forKey: "isEnabled")
         removeNoise = defaults.bool(forKey: "removeNoise")
@@ -72,6 +122,12 @@ final class AppController: ObservableObject {
         chunkMs = defaults.integer(forKey: "chunkMs")
         outputGainDB = defaults.double(forKey: "outputGainDB")
         selectedInputUID = defaults.string(forKey: "selectedInputUID") ?? ""
+        qualityMode = defaults.string(forKey: "qualityMode") ?? "auto"
+        hideWhenOff = defaults.bool(forKey: "hideWhenOff")
+        micPrompts = defaults.bool(forKey: "micPrompts")
+        autoCheckUpdates = defaults.bool(forKey: "autoCheckUpdates")
+        appRules = defaults.dictionary(forKey: "appRules") as? [String: String] ?? [:]
+        knownApps = defaults.dictionary(forKey: "knownApps") as? [String: String] ?? [:]
 
         modelsFound = models != nil
         voiceSample = VoiceSampleStore.load()
@@ -84,7 +140,10 @@ final class AppController: ObservableObject {
             Task { @MainActor in self?.tickMeters() }
         }
 
+        micWatcher = MicWatcher { [weak self] users in self?.micUsersChanged(users) }
+
         Task { await requestMicAccess() }
+        if autoCheckUpdates { Task { await checkForUpdates(quietly: true) } }
     }
 
     // MARK: - Mic permission
@@ -109,16 +168,20 @@ final class AppController: ObservableObject {
 
     // MARK: - Pipeline
 
+    private var isAuto: Bool { qualityMode == "auto" }
+
     private var currentOptions: ProcessingOptions {
         ProcessingOptions(
             enabled: isEnabled,
             removeNoise: removeNoise,
-            onlyMyVoice: onlyMyVoice && hasVoiceSample,
+            quality: isAuto ? autoQuality.quality : Quality(rawValue: qualityMode) ?? .balanced,
+            onlyMyVoice: onlyMyVoice && hasVoiceSample && (!isAuto || autoQuality.allowsVoice),
             chunkMs: chunkMs,
             outputGainDB: Float(outputGainDB))
     }
 
     private func pushOptions() {
+        voicePausedByAuto = isAuto && onlyMyVoice && hasVoiceSample && !autoQuality.allowsVoice
         pipeline.processor?.update(options: currentOptions)
     }
 
@@ -134,7 +197,9 @@ final class AppController: ObservableObject {
 
     private func restartIfNeeded() {
         inputs = AudioDevices.inputs()
-        let wanted = AudioDevices.resolveInput(uid: selectedInputUID)
+        syncHidden()
+        micWatcher?.watch(inputs: inputs.map(\.id), virtualMic: AudioDevices.virtualMic()?.id)
+        let wanted = resolvedInput()
         let virtualPresent = AudioDevices.virtualMic() != nil
         let inputChanged = pipeline.isRunning && wanted?.id != pipeline.inputDevice?.id
         if inputChanged || virtualPresent != driverInstalled || (!pipeline.isRunning && micNeeded()) {
@@ -144,6 +209,17 @@ final class AppController: ObservableObject {
 
     func restart() {
         inputs = AudioDevices.inputs()
+        installedDriverVersion = DriverManager.installedVersion
+        syncHidden()
+        micWatcher?.watch(inputs: inputs.map(\.id), virtualMic: AudioDevices.virtualMic()?.id)
+        if virtualMicHidden {
+            pipeline.stop()
+            driverInstalled = true
+            isIdle = true
+            latency = Latency()
+            errorText = nil
+            return
+        }
         guard let virtualMic = AudioDevices.virtualMic() else {
             pipeline.stop()
             driverInstalled = false
@@ -158,7 +234,7 @@ final class AppController: ObservableObject {
             errorText = "Microphone access is off for Mac Voice Isolator."
             return
         }
-        guard let input = AudioDevices.resolveInput(uid: selectedInputUID) else {
+        guard let input = resolvedInput() else {
             pipeline.stop()
             errorText = PipelineError.noMicrophone.localizedDescription
             return
@@ -176,6 +252,8 @@ final class AppController: ObservableObject {
         }
         isIdle = false
 
+        autoQuality = AutoQuality() // each call starts at the best quality the Mac can afford
+        voicePausedByAuto = false
         do {
             try pipeline.start(input: input, output: virtualMic, models: models,
                                options: currentOptions, voiceSample: voiceSample)
@@ -184,6 +262,36 @@ final class AppController: ObservableObject {
         } catch {
             errorText = error.localizedDescription
         }
+    }
+
+    /// The real mic to record from. While the virtual mic is the system default (the app
+    /// may have made it so), "System default" means the default from before that.
+    private func resolvedInput() -> AudioDevice? {
+        AudioDevices.resolveInput(uid: selectedInputUID,
+                                  whenDefaultIsVirtual: defaults.string(forKey: "previousDefaultInputUID") ?? "")
+    }
+
+    /// Reads the driver's state back (a coreaudiod restart shows the device again), then
+    /// hides or shows the virtual mic to match the switch.
+    private func syncHidden() {
+        virtualMicHidden = AudioDevices.isVirtualMicHidden()
+        setVirtualMicHidden(!isEnabled && hideWhenOff)
+    }
+
+    /// Hides or shows the virtual mic. Before hiding, gives the system default back to the
+    /// real mic it replaced. Older drivers can't hide; then the mic stays and passes through.
+    private func setVirtualMicHidden(_ hidden: Bool) {
+        guard hidden != virtualMicHidden, AudioDevices.canHideVirtualMic() else { return }
+        if hidden, let vm = AudioDevices.virtualMic(), AudioDevices.defaultInputID() == vm.id,
+           let previous = resolvedInput() {
+            AudioDevices.setDefaultInput(previous.id)
+        }
+        if hidden { pipeline.stop() } // stop writing to the device before it goes away
+        guard AudioDevices.setVirtualMicHidden(hidden) else { return }
+        virtualMicHidden = hidden
+        // CoreAudio forgets listeners on a removed device; re-attach when it comes back.
+        usageWatcher = nil
+        usageWatcherDevice = 0
     }
 
     /// Whether the real mic should be open right now. Drivers from before this
@@ -204,6 +312,7 @@ final class AppController: ObservableObject {
     }
 
     private func usageChanged() {
+        guard !virtualMicHidden else { return }
         let needed = micNeeded()
         if needed && !pipeline.isRunning {
             restart()
@@ -213,6 +322,7 @@ final class AppController: ObservableObject {
             inputLevel = 0
             outputLevel = 0
             cpuLoad = 0
+            latency = Latency()
         }
     }
 
@@ -237,6 +347,104 @@ final class AppController: ObservableObject {
             if let modelError = stats.modelError, errorText == nil {
                 errorText = modelError
             }
+            meterTicks += 1
+            if meterTicks % 15 == 0 { // once a second, and only while the pipeline runs
+                latency = Latency(noiseMs: stats.noiseMs, voiceMs: stats.voiceMs, totalMs: stats.totalMs,
+                                  quality: stats.quality, workers: stats.workers)
+                if isAuto, let cpu = cpuUsage.sample() {
+                    let before = (autoQuality.quality, autoQuality.allowsVoice)
+                    autoQuality.update(cpu: cpu, aiLoad: stats.load, thermal: ProcessInfo.processInfo.thermalState)
+                    if before != (autoQuality.quality, autoQuality.allowsVoice) { pushOptions() }
+                }
+            }
+        }
+    }
+
+    // MARK: - Apps using a mic without noise cancelling
+
+    func rule(for bundleID: String) -> AppRule {
+        appRules[bundleID].flatMap(AppRule.init) ?? (defaultIgnoredApps.contains(bundleID) ? .never : .ask)
+    }
+
+    func setRule(_ rule: AppRule, for bundleID: String) {
+        appRules[bundleID] = rule.rawValue
+    }
+
+    private func micUsersChanged(_ users: [MicUser]) {
+        let ids = Set(users.map(\.bundleID))
+        promptedApps.formIntersection(ids) // an app that stopped may be offered again next time
+        micUserFirstSeen = micUserFirstSeen.filter { ids.contains($0.key) }
+        for user in users where knownApps[user.bundleID] == nil {
+            knownApps[user.bundleID] = user.name
+        }
+        guard micPrompts else { return }
+        for user in users where (!isEnabled || !user.usesVirtualMic) && !promptedApps.contains(user.bundleID) {
+            // Recording for 2 s or more: skips dictation blips and Siri.
+            let firstSeen = micUserFirstSeen[user.bundleID] ?? Date()
+            micUserFirstSeen[user.bundleID] = firstSeen
+            guard Date().timeIntervalSince(firstSeen) >= 2 else { continue }
+            promptedApps.insert(user.bundleID)
+            switch rule(for: user.bundleID) {
+            case .never:
+                break
+            case .always:
+                turnOnNoiseCancelling(for: user)
+            case .ask:
+                MicPrompt.show(app: user, noiseCancellingOn: isEnabled,
+                               turnOn: { [weak self] in self?.turnOnNoiseCancelling(for: user) },
+                               setRule: { [weak self] rule in self?.setRule(rule, for: user.bundleID) })
+            }
+        }
+    }
+
+    /// Turns processing on and makes the virtual mic the system default, which apps set to
+    /// "System default" follow. Apps that picked a specific mic need it changed in their settings.
+    func turnOnNoiseCancelling(for user: MicUser?) {
+        if !isEnabled { isEnabled = true } // assigning true again would restart the audio
+        guard user?.usesVirtualMic != true else { return }
+        // The device appears a moment after it's un-hidden.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, let vm = AudioDevices.virtualMic(),
+                  let current = AudioDevices.defaultInputID(), current != vm.id else { return }
+            if let uid = AudioDevices.all().first(where: { $0.id == current })?.uid {
+                self.defaults.set(uid, forKey: "previousDefaultInputUID")
+            }
+            AudioDevices.setDefaultInput(vm.id)
+        }
+    }
+
+    // MARK: - Driver and updates
+
+    func installDriver() { runDriverTask("Driver installed.") { try await DriverManager.install() } }
+    func uninstallDriver() { runDriverTask("Driver removed. The app stays installed.") { try await DriverManager.uninstall() } }
+
+    private func runDriverTask(_ success: String, _ task: @escaping () async throws -> Void) {
+        driverBusy = true
+        maintenanceMessage = nil
+        pipeline.stop()
+        Task {
+            do {
+                try await task()
+                maintenanceMessage = success
+            } catch {
+                maintenanceMessage = error.localizedDescription
+            }
+            driverBusy = false
+            virtualMicHidden = false // coreaudiod restarted: the device is visible again
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            restart()
+        }
+    }
+
+    func checkForUpdates(quietly: Bool = false) async {
+        do {
+            availableUpdate = try await UpdateChecker.newerRelease()
+            if !quietly {
+                maintenanceMessage = availableUpdate.map { "Version \($0.version) is available." }
+                    ?? "You have the latest version (\(UpdateChecker.currentVersion))."
+            }
+        } catch {
+            if !quietly { maintenanceMessage = "Couldn't check for updates: \(error.localizedDescription)" }
         }
     }
 
@@ -299,6 +507,12 @@ final class AppController: ObservableObject {
         defaults.set(chunkMs, forKey: "chunkMs")
         defaults.set(outputGainDB, forKey: "outputGainDB")
         defaults.set(selectedInputUID, forKey: "selectedInputUID")
+        defaults.set(qualityMode, forKey: "qualityMode")
+        defaults.set(hideWhenOff, forKey: "hideWhenOff")
+        defaults.set(micPrompts, forKey: "micPrompts")
+        defaults.set(autoCheckUpdates, forKey: "autoCheckUpdates")
+        defaults.set(appRules, forKey: "appRules")
+        defaults.set(knownApps, forKey: "knownApps")
     }
 
     private func setLaunchAtLogin(_ on: Bool) {

@@ -12,11 +12,7 @@ DRIVER="VoiceIsolator.driver"
 xattr -dr com.apple.quarantine "$APP" "$DRIVER" 2>/dev/null || true
 
 echo "==> Installing driver to /Library/Audio/Plug-Ins/HAL (admin password needed)"
-sudo rm -rf "/Library/Audio/Plug-Ins/HAL/$DRIVER"
-sudo cp -R "$DRIVER" /Library/Audio/Plug-Ins/HAL/
-sudo chown -R root:wheel "/Library/Audio/Plug-Ins/HAL/$DRIVER"
-echo "==> Restarting the audio system (sound drops out for a second)"
-sudo killall coreaudiod || true
+sudo "$APP/Contents/Resources/driver.sh" install "$DRIVER"
 sleep 2
 
 echo "==> Installing app to /Applications"

@@ -1,0 +1,30 @@
+# The NVIDIA Real-time RE-USE engine from Hush AI's hush-core 1.2.1
+# (https://github.com/alshell7/hush-ai, Apache-2.0), trimmed to the streaming
+# CPU model, plus a small C API (src/ffi.rs) for the Swift app.
+# Only Rust source was taken: no binaries, scripts or app code from Hush AI.
+[package]
+name = "reuse_engine"
+version = "1.2.1"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+eyre = "0.6"
+hound = "3.5"
+rayon = "1.12.0"
+realfft = "3"
+safetensors = ">=0.7, <0.9"
+libc = "0.2"
+
+[features]
+profile = []
+trace = []
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

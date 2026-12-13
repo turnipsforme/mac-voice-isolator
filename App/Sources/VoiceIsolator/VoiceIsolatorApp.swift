@@ -78,7 +78,9 @@ struct MenuView: View {
                 Toggle("", isOn: $c.isEnabled)
                     .toggleStyle(.switch)
                     .labelsHidden()
-                    .help("Turn processing on or off. When off, your mic passes through unchanged.")
+                    .help(c.hideWhenOff
+                          ? "Turn noise cancelling on or off. When off, Voice Isolator Microphone is hidden from apps."
+                          : "Turn processing on or off. When off, your mic passes through unchanged.")
             }
 
             status
@@ -95,11 +97,15 @@ struct MenuView: View {
 
             Toggle("Remove background noise", isOn: $c.removeNoise)
                 .disabled(!c.isEnabled)
+            QualityPicker()
+                .disabled(!c.isEnabled || !c.removeNoise)
 
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Only my voice", isOn: $c.onlyMyVoice)
                     .disabled(!c.isEnabled || !c.hasVoiceSample)
-                Text(c.hasVoiceSample
+                Text(c.voicePausedByAuto
+                     ? "Paused by Auto quality: your Mac is busy."
+                     : c.hasVoiceSample
                      ? "Mutes other people talking near you."
                      : "Train your voice first so the app knows who to keep.")
                     .font(.caption)
@@ -114,8 +120,21 @@ struct MenuView: View {
 
             LevelRow(label: "Mic in", level: c.inputLevel)
             LevelRow(label: "Clean out", level: c.outputLevel)
+            if !c.isIdle, c.isEnabled {
+                LatencyText()
+            }
 
             Divider()
+
+            if c.driverNeedsUpdate || c.availableUpdate != nil {
+                Button {
+                    SettingsWindow.show(controller: c)
+                } label: {
+                    Label(c.availableUpdate.map { "Version \($0.version) is available" } ?? "Driver update available",
+                          systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.link)
+            }
 
             Text("In Zoom, Meet, Teams or Discord, pick **Voice Isolator Microphone** as your mic.")
                 .font(.caption)
@@ -138,9 +157,20 @@ struct MenuView: View {
 
     @ViewBuilder
     private var status: some View {
-        if !c.driverInstalled {
-            Label("Driver not installed. Run scripts/install.sh.", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange).font(.callout)
+        if c.virtualMicHidden {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Off. Mic is off.", systemImage: "mic.slash")
+                    .foregroundStyle(.secondary).font(.callout)
+                Text("Voice Isolator Microphone is hidden from apps until you turn this on.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else if !c.driverInstalled {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Driver not installed.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange).font(.callout)
+                Button("Install driver...") { c.installDriver() }
+                    .buttonStyle(.link).disabled(c.driverBusy)
+            }
         } else if !c.micAllowed {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Microphone access is off.", systemImage: "mic.slash.fill")
@@ -174,28 +204,123 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Picker("Latency", selection: $c.chunkMs) {
-                Text("Lowest (20 ms, more CPU)").tag(20)
-                Text("Balanced (40 ms)").tag(40)
-                Text("Lowest CPU (80 ms)").tag(80)
-            }
-            HStack {
-                Slider(value: $c.outputGainDB, in: -12...12, step: 1) {
-                    Text("Output gain")
+            Section("Sound") {
+                QualityPicker()
+                Text("Auto picks the best quality your Mac can afford and steps down to Light, "
+                     + "then pauses \"Only my voice\", when the CPU is busy or the Mac is hot. "
+                     + "It checks once a second, only during calls.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Picker("Buffer", selection: $c.chunkMs) {
+                    Text("Lowest (20 ms, more CPU)").tag(20)
+                    Text("Balanced (40 ms)").tag(40)
+                    Text("Lowest CPU (80 ms)").tag(80)
                 }
-                Text("\(Int(c.outputGainDB)) dB")
-                    .monospacedDigit()
-                    .frame(width: 44, alignment: .trailing)
+                HStack {
+                    Slider(value: $c.outputGainDB, in: -12...12, step: 1) {
+                        Text("Output gain")
+                    }
+                    Text("\(Int(c.outputGainDB)) dB")
+                        .monospacedDigit()
+                        .frame(width: 44, alignment: .trailing)
+                }
+                LabeledContent("AI load") {
+                    Text(c.isIdle ? "Idle" : String(format: "%.0f%% of real time", c.cpuLoad * 100))
+                        .foregroundStyle(c.cpuLoad > 0.8 ? .orange : .secondary)
+                }
+                LabeledContent("Latency") {
+                    if c.isIdle { Text("Idle").foregroundStyle(.secondary) } else { LatencyText() }
+                }
             }
-            LabeledContent("AI load") {
-                Text(c.isIdle ? "Idle" : String(format: "%.0f%% of real time", c.cpuLoad * 100))
-                    .foregroundStyle(c.cpuLoad > 0.8 ? .orange : .secondary)
+
+            Section("Apps") {
+                Toggle("Hide Voice Isolator Microphone when noise cancelling is off", isOn: $c.hideWhenOff)
+                Toggle("Offer noise cancelling when an app uses the mic", isOn: $c.micPrompts)
+                if c.knownApps.isEmpty {
+                    Text("Apps appear here after they use the mic.").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(c.knownApps.sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending },
+                        id: \.key) { id, name in
+                    Picker(name, selection: Binding(get: { c.rule(for: id) }, set: { c.setRule($0, for: id) })) {
+                        ForEach(AppRule.allCases) { Text($0.title).tag($0) }
+                    }
+                }
             }
+
+            Section("Driver") {
+                LabeledContent("Installed") {
+                    Text(c.installedDriverVersion.map { "Version \($0)" } ?? "Not installed")
+                }
+                if let bundled = AppController.bundledDriverVersion {
+                    LabeledContent("In this app") { Text("Version \(bundled)") }
+                }
+                HStack {
+                    Button(c.installedDriverVersion == nil ? "Install driver..."
+                           : c.driverNeedsUpdate ? "Update driver..." : "Reinstall driver...") { c.installDriver() }
+                    Button("Uninstall driver...", role: .destructive) { c.uninstallDriver() }
+                        .disabled(c.installedDriverVersion == nil)
+                    if c.driverBusy { ProgressView().controlSize(.small) }
+                }
+                .disabled(c.driverBusy)
+                Text("Installs or removes only the virtual microphone, not the app. "
+                     + "macOS asks for your password, and sound drops out for a second.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Section("Updates") {
+                Toggle("Check for updates automatically", isOn: $c.autoCheckUpdates)
+                HStack {
+                    Button("Check now") { Task { await c.checkForUpdates() } }
+                    if let update = c.availableUpdate {
+                        Link("Download \(update.version)", destination: update.html_url)
+                    }
+                }
+                if let message = c.maintenanceMessage {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             Toggle("Launch at login", isOn: $c.launchAtLogin)
         }
         .formStyle(.grouped)
-        .frame(width: 420)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 460, height: 640)
+    }
+}
+
+/// Auto, Light, Balanced, Studio.
+struct QualityPicker: View {
+    @EnvironmentObject var c: AppController
+
+    var body: some View {
+        Picker("Quality", selection: $c.qualityMode) {
+            Text("Auto").tag("auto")
+            ForEach(Quality.allCases) { Text($0.title).tag($0.rawValue) }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
+/// "RE-USE 26 ms · VoxLock 41 ms · Total 118 ms", measured on the running audio.
+struct LatencyText: View {
+    @EnvironmentObject var c: AppController
+
+    var body: some View {
+        let l = c.latency
+        let parts = [l.noiseMs.map { "RE-USE \(Int($0.rounded())) ms" },
+                     l.voiceMs.map { "VoxLock \(Int($0.rounded())) ms" },
+                     l.totalMs > 0 ? "Total \(Int(l.totalMs.rounded())) ms" : nil].compactMap { $0 }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(parts.isEmpty ? "Measuring..." : parts.joined(separator: " · "))
+                .font(.caption).monospacedDigit()
+            if let q = l.quality, c.removeNoise {
+                Text("\(c.qualityMode == "auto" ? "Auto: " : "")\(q.title), \(l.workers) CPU thread\(l.workers == 1 ? "" : "s")")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .help("Delay added inside this app: buffering, each model, and the output buffer. "
+              + "Your mic and the call app add their own.")
     }
 }
 

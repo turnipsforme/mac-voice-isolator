@@ -1,11 +1,40 @@
 import AVFoundation
+import CReuse
 import CSherpaOnnx
 import Foundation
 
-/// Thin Swift wrapper over sherpa-onnx's streaming speech denoiser. The same API
-/// drives both models the app uses:
-///   - DPDFNet (48 kHz): removes background noise.
-///   - VoxLock (16 kHz): keeps one enrolled voice and removes other voices.
+/// NVIDIA Real-time RE-USE (Engine/hush-core): removes background noise.
+/// Not thread-safe: create it on any thread, then use it on one thread.
+final class ReuseDenoiser {
+    private let handle: OpaquePointer
+    let quality: Quality
+    var sampleRate: Int { quality.preset.rate }
+    /// Current worker count. Call on the thread that runs `process`.
+    var workerThreads: Int { Int(reuse_worker_threads(handle)) }
+
+    /// Picks its worker-thread count by timing a few frames, so it takes up to ~1 s.
+    init?(model: URL, quality: Quality) {
+        let p = quality.preset
+        guard let h = reuse_create(model.path, UInt32(p.layers), UInt32(p.rate), 0) else { return nil }
+        handle = h
+        self.quality = quality
+    }
+
+    deinit { reuse_destroy(handle) }
+
+    /// Input and output at `sampleRate`. Returns [] while the first frame fills, or on error.
+    func process(_ samples: [Float]) -> [Float] {
+        var n = 0
+        let out = samples.withUnsafeBufferPointer { reuse_process(handle, $0.baseAddress, $0.count, &n) }
+        guard let out, n > 0 else { return [] }
+        return Array(UnsafeBufferPointer(start: out, count: n))
+    }
+
+    func reset() { reuse_reset(handle) }
+}
+
+/// Thin Swift wrapper over sherpa-onnx's streaming speech denoiser, used for
+/// VoxLock (16 kHz): keeps one enrolled voice and removes other voices.
 /// Not thread-safe: create and use each instance on one thread.
 final class StreamingDenoiser {
     private let handle: OpaquePointer
@@ -29,15 +58,6 @@ final class StreamingDenoiser {
         guard let h = SherpaOnnxCreateOnlineSpeechDenoiser(&config) else { return nil }
         handle = h
         modelSampleRate = Int(SherpaOnnxOnlineSpeechDenoiserGetSampleRate(h))
-    }
-
-    static func noiseSuppressor(model: URL, attenuationLimitDB: Float = 0) -> StreamingDenoiser? {
-        StreamingDenoiser { config, owned in
-            let p = strdup(model.path)!
-            owned.append(p)
-            config.model.dpdfnet.model = UnsafePointer(p)
-            config.model.dpdfnet.attenuation_limit_db = attenuationLimitDB
-        }
     }
 
     static func voiceIsolator(enrollModel: URL, chunkModel: URL, threads: Int) -> StreamingDenoiser? {

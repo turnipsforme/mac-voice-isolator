@@ -10,11 +10,7 @@ if [[ ! -d "$DRIVER" || ! -d "$APP" ]]; then
 fi
 
 echo "==> Installing driver to /Library/Audio/Plug-Ins/HAL (admin password needed)"
-sudo rm -rf /Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver
-sudo cp -R "$DRIVER" /Library/Audio/Plug-Ins/HAL/
-sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver
-echo "==> Restarting the audio system (sound drops out for a second)"
-sudo killall coreaudiod || true
+sudo scripts/driver.sh install "$DRIVER"
 sleep 2
 
 echo "==> Installing app to /Applications"
@@ -23,6 +19,7 @@ osascript -e 'quit app "Voice Isolator"' >/dev/null 2>&1 || true
 rm -rf "/Applications/Voice Isolator.app"   # name used before v1.0
 rm -rf "/Applications/Mac Voice Isolator.app"
 cp -R "$APP" /Applications/
+xattr -cr "/Applications/Mac Voice Isolator.app"   # iCloud Drive attributes break the signature check
 open "/Applications/Mac Voice Isolator.app"
 
 echo
