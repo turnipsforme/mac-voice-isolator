@@ -121,9 +121,11 @@ struct MenuView: View {
 
             LevelRow(label: "Mic in", level: \.inputLevel)
             LevelRow(label: "Clean out", level: \.outputLevel)
-            if !c.isIdle, c.isEnabled {
+            // Not during a sound check: the panel doesn't grow reliably while open.
+            if !c.isIdle, c.isEnabled, !c.soundCheck.isRecording {
                 LatencyText()
             }
+            SoundCheckRow(check: c.soundCheck)
 
             Divider()
 
@@ -154,6 +156,10 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 320)
+        // Clicking away closes the panel: throw the sound check clip away.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            c.soundCheck.discard()
+        }
     }
 
     @ViewBuilder

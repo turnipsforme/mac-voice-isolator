@@ -91,6 +91,7 @@ final class Processor {
     private let io: UnsafeMutablePointer<vi_io>
     private let inputRate: Double
     private let models: ModelFiles?
+    private let clip: ClipTap
 
     private let lock = NSLock()
     private var options = ProcessingOptions()
@@ -117,10 +118,11 @@ final class Processor {
     private var captureCompletion: (([Float]) -> Void)?
     private var captureProgress: ((Double) -> Void)?
 
-    init(io: UnsafeMutablePointer<vi_io>, inputRate: Double, models: ModelFiles?) {
+    init(io: UnsafeMutablePointer<vi_io>, inputRate: Double, models: ModelFiles?, clip: ClipTap) {
         self.io = io
         self.inputRate = inputRate
         self.models = models
+        self.clip = clip
     }
 
     deinit {
@@ -450,7 +452,10 @@ final class Processor {
             stats.load = max(noiseLoad, voiceLoad)
             stats.voiceMs = voiceMs
             stats.totalMs = Double(opts.chunkMs) + (stats.noiseMs ?? 0) + (voiceMs ?? 0) + queuedMs
+            let ready = !opts.enabled || stats.modelError != nil
+                || (!opts.removeNoise || stats.quality == opts.quality) && (!opts.onlyMyVoice || voiceReady)
             lock.unlock()
+            clip.append(out, ready: ready)
         }
     }
 
