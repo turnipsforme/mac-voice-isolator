@@ -9,6 +9,7 @@ struct VoiceIsolatorApp: App {
         MenuBarExtra {
             MenuView()
                 .environmentObject(controller)
+                .environmentObject(controller.meters)
         } label: {
             Image(systemName: controller.menuBarIcon)
         }
@@ -25,7 +26,7 @@ enum EnrollmentWindow {
 
     static func show(controller: AppController) {
         if window == nil {
-            let host = NSHostingController(rootView: EnrollmentView().environmentObject(controller))
+            let host = NSHostingController(rootView: EnrollmentView().environmentObject(controller).environmentObject(controller.meters))
             let w = NSWindow(contentViewController: host)
             w.title = "Train Your Voice"
             w.styleMask = [.titled, .closable]
@@ -52,7 +53,7 @@ enum SettingsWindow {
 
     static func show(controller: AppController) {
         if window == nil {
-            let host = NSHostingController(rootView: SettingsView().environmentObject(controller))
+            let host = NSHostingController(rootView: SettingsView().environmentObject(controller).environmentObject(controller.meters))
             let w = NSWindow(contentViewController: host)
             w.title = "Mac Voice Isolator Settings"
             w.styleMask = [.titled, .closable]
@@ -118,8 +119,8 @@ struct MenuView: View {
 
             Divider()
 
-            LevelRow(label: "Mic in", level: c.inputLevel)
-            LevelRow(label: "Clean out", level: c.outputLevel)
+            LevelRow(label: "Mic in", level: \.inputLevel)
+            LevelRow(label: "Clean out", level: \.outputLevel)
             if !c.isIdle, c.isEnabled {
                 LatencyText()
             }
@@ -225,8 +226,7 @@ struct SettingsView: View {
                         .frame(width: 44, alignment: .trailing)
                 }
                 LabeledContent("AI load") {
-                    Text(c.isIdle ? "Idle" : String(format: "%.0f%% of real time", c.cpuLoad * 100))
-                        .foregroundStyle(c.cpuLoad > 0.8 ? .orange : .secondary)
+                    if c.isIdle { Text("Idle").foregroundStyle(.secondary) } else { LoadText() }
                 }
                 LabeledContent("Latency") {
                     if c.isIdle { Text("Idle").foregroundStyle(.secondary) } else { LatencyText() }
@@ -305,9 +305,10 @@ struct QualityPicker: View {
 /// "RE-USE 26 ms · VoxLock 41 ms · Total 118 ms", measured on the running audio.
 struct LatencyText: View {
     @EnvironmentObject var c: AppController
+    @EnvironmentObject var meters: Meters
 
     var body: some View {
-        let l = c.latency
+        let l = meters.latency
         let parts = [l.noiseMs.map { "RE-USE \(Int($0.rounded())) ms" },
                      l.voiceMs.map { "VoxLock \(Int($0.rounded())) ms" },
                      l.totalMs > 0 ? "Total \(Int(l.totalMs.rounded())) ms" : nil].compactMap { $0 }
@@ -324,14 +325,34 @@ struct LatencyText: View {
     }
 }
 
+struct LoadText: View {
+    @EnvironmentObject var meters: Meters
+
+    var body: some View {
+        Text(String(format: "%.0f%% of real time", meters.cpuLoad * 100))
+            .foregroundStyle(meters.cpuLoad > 0.8 ? .orange : .secondary)
+    }
+}
+
+struct RecordProgress: View {
+    @EnvironmentObject var meters: Meters
+
+    var body: some View {
+        ProgressView(value: meters.recordProgress) {
+            Text("Recording... keep talking")
+        }
+    }
+}
+
 struct LevelRow: View {
+    @EnvironmentObject var meters: Meters
     let label: String
-    let level: Float
+    let level: KeyPath<Meters, Float>
 
     var body: some View {
         HStack {
             Text(label).font(.caption).frame(width: 64, alignment: .leading)
-            LevelMeter(level: level)
+            LevelMeter(level: meters[keyPath: level])
         }
     }
 }
@@ -386,12 +407,10 @@ struct EnrollmentView: View {
             Text("Tip: do this in a quiet room, with nobody else talking.")
                 .font(.caption).foregroundStyle(.secondary)
 
-            LevelRow(label: "Mic", level: c.inputLevel)
+            LevelRow(label: "Mic", level: \.inputLevel)
 
             if c.isRecording {
-                ProgressView(value: c.recordProgress) {
-                    Text("Recording... keep talking")
-                }
+                RecordProgress()
             }
 
             if let message = c.enrollMessage {
