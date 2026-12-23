@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 @main
@@ -43,6 +44,10 @@ enum EnrollmentWindow {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
+
+    static func close() {
+        window?.close()
+    }
 }
 
 /// Small window for the less common settings, so the menu bar panel keeps a
@@ -85,6 +90,18 @@ struct MenuView: View {
             }
 
             status
+
+            if c.systemVoiceIsolationOn && c.isEnabled {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("macOS Voice Isolation is on", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange).font(.callout)
+                    Text("It filters your mic first and can cut your voice. Set Mic Mode to Standard.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Change Mic Mode...") { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
+                        .buttonStyle(.link)
+                }
+            }
 
             Divider()
 
@@ -345,7 +362,7 @@ struct RecordProgress: View {
 
     var body: some View {
         ProgressView(value: meters.recordProgress) {
-            Text("Recording... keep talking")
+            Text("Recording... keep talking, \(Int((AppController.enrollSeconds * (1 - meters.recordProgress)).rounded(.up))) s left")
         }
     }
 }
@@ -419,17 +436,26 @@ struct EnrollmentView: View {
                 RecordProgress()
             }
 
-            if let message = c.enrollMessage {
-                Text(message).font(.callout)
+            if c.enrollSucceeded {
+                Label(c.enrollMessage ?? "Saved.", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green).font(.callout)
+            } else if let message = c.enrollMessage {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange).font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack {
-                if c.hasVoiceSample && !c.isRecording {
+                if c.hasVoiceSample && !c.isRecording && !c.enrollSucceeded {
                     Button("Delete my voice sample", role: .destructive) { c.deleteVoiceSample() }
                 }
                 Spacer()
                 if c.isRecording {
                     Button("Cancel") { c.cancelEnrollment() }
+                } else if c.enrollSucceeded {
+                    Button("Record again") { c.startEnrollment() }
+                    Button("Done") { EnrollmentWindow.close() }
+                        .keyboardShortcut(.defaultAction)
                 } else {
                     Button(c.hasVoiceSample ? "Record again" : "Start recording") { c.startEnrollment() }
                         .keyboardShortcut(.defaultAction)

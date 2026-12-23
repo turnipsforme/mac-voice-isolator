@@ -70,6 +70,11 @@ final class AppController: ObservableObject {
     // Enrollment.
     @Published private(set) var isRecording = false
     @Published var enrollMessage: String?
+    /// The last recording was saved; the training window shows a clear "done".
+    @Published private(set) var enrollSucceeded = false
+    /// macOS Mic Mode "Voice Isolation" is on for this app: Apple's filter then runs
+    /// before ours and can cut the voice during noise.
+    @Published private(set) var systemVoiceIsolationOn = false
 
     @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled {
         didSet { setLaunchAtLogin(launchAtLogin) }
@@ -328,6 +333,10 @@ final class AppController: ObservableObject {
 
     func enrollmentWindowOpened() {
         enrollmentWindowOpen = true
+        if !isRecording { // a message from an earlier session would read as this one's result
+            enrollMessage = nil
+            enrollSucceeded = false
+        }
         usageChanged()
     }
 
@@ -352,6 +361,7 @@ final class AppController: ObservableObject {
             meters.outputLevel = 0
             meters.cpuLoad = 0
             meters.latency = Latency()
+            systemVoiceIsolationOn = false
             soundCheck.stop() // keep what was recorded
             return
         }
@@ -367,6 +377,9 @@ final class AppController: ObservableObject {
             }
             meterTicks += 1
             if meterTicks % 15 == 0 { // once a second, and only while the pipeline runs
+                // Only on change: every AppController publish redraws the menu bar icon.
+                let appleFilter = AVCaptureDevice.activeMicrophoneMode == .voiceIsolation
+                if appleFilter != systemVoiceIsolationOn { systemVoiceIsolationOn = appleFilter }
                 meters.latency = Latency(noiseMs: stats.noiseMs, voiceMs: stats.voiceMs, totalMs: stats.totalMs,
                                          quality: stats.quality, workers: stats.workers)
                 if isAuto, let cpu = cpuUsage.sample() {
@@ -476,6 +489,7 @@ final class AppController: ObservableObject {
         isRecording = true
         meters.recordProgress = 0
         enrollMessage = nil
+        enrollSucceeded = false
         processor.capture(seconds: Self.enrollSeconds) { [weak self] progress in
             Task { @MainActor in self?.meters.recordProgress = progress }
         } completion: { [weak self] samples in
@@ -490,6 +504,8 @@ final class AppController: ObservableObject {
     }
 
     private func finishEnrollment(_ samples: [Float]) {
+        // Cancelled (or the window closed) while the result was on its way.
+        guard isRecording else { return }
         isRecording = false
         let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
         guard rms > 0.005 else {
@@ -502,7 +518,8 @@ final class AppController: ObservableObject {
             hasVoiceSample = true
             pipeline.processor?.update(voiceSample: samples)
             onlyMyVoice = true
-            enrollMessage = "Done. \"Only my voice\" is now on."
+            enrollSucceeded = true
+            enrollMessage = "Saved. \"Only my voice\" is now on."
         } catch {
             enrollMessage = "Couldn't save the voice sample: \(error.localizedDescription)"
         }

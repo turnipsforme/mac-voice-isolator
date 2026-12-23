@@ -290,10 +290,15 @@ static OSStatus vi_output_render(void *inRefCon,
     size_t frames = inNumberFrames;
     size_t avail = vi_ring_available(io->out_ring);
 
+    // Swift changes the pacing while this runs: read each value once, and never let
+    // avail - target go below zero.
+    const size_t max_samples = __atomic_load_n(&io->max_samples, __ATOMIC_RELAXED);
+    const size_t target = __atomic_load_n(&io->target_samples, __ATOMIC_RELAXED);
+
     // Keep latency bounded when the mic clock runs a bit faster than ours.
-    if (avail > io->max_samples) {
-        vi_ring_discard(io->out_ring, avail - io->target_samples);
-        avail = io->target_samples;
+    if (avail > max_samples && avail > target) {
+        vi_ring_discard(io->out_ring, avail - target);
+        avail = target;
     }
 
     if (!io->primed && avail >= io->prime_samples) {
