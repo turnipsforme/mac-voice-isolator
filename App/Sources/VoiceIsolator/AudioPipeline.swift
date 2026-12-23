@@ -25,6 +25,7 @@ final class AudioPipeline {
     private var outputUnit: AudioUnit?
     private(set) var processor: Processor?
     private(set) var inputDevice: AudioDevice?
+    let clip = ClipTap()
 
     init() {
         // ~1.3 s of headroom in each ring; at most 8192 frames per mic callback.
@@ -38,23 +39,25 @@ final class AudioPipeline {
 
     var isRunning: Bool { processor != nil }
 
-    func start(input: AudioDevice, output: AudioDevice, models: ModelFiles?,
+    /// `output` is nil while the virtual mic is hidden: only the sound check hears the result.
+    func start(input: AudioDevice, output: AudioDevice?, models: ModelFiles?,
                options: ProcessingOptions, voiceSample: [Float]?) throws {
         stop()
         vi_io_reset(io)
 
         do {
             let inRate = try makeInputUnit(device: input.id)
-            try makeOutputUnit(device: output.id)
+            if let output { try makeOutputUnit(device: output.id) }
 
-            let processor = Processor(io: io, inputRate: inRate, models: models)
+            clip.rearm()
+            let processor = Processor(io: io, inputRate: inRate, models: models, clip: clip)
             processor.update(options: options)
             processor.update(voiceSample: voiceSample)
             processor.start()
             self.processor = processor
             inputDevice = input
 
-            try check(AudioOutputUnitStart(outputUnit!), "starting the virtual mic")
+            if let outputUnit { try check(AudioOutputUnitStart(outputUnit), "starting the virtual mic") }
             try check(AudioOutputUnitStart(inputUnit!), "starting the microphone")
         } catch {
             stop()

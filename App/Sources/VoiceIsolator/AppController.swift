@@ -78,6 +78,7 @@ final class AppController: ObservableObject {
     static let enrollSeconds = 12.0
 
     private let pipeline = AudioPipeline()
+    private(set) lazy var soundCheck = SoundCheck(tap: pipeline.clip)
     private let models = ModelFiles.inBundle()
     private var voiceSample: [Float]?
     private var watcher: AudioDeviceWatcher?
@@ -145,6 +146,7 @@ final class AppController: ObservableObject {
         }
 
         micWatcher = MicWatcher { [weak self] users in self?.micUsersChanged(users) }
+        soundCheck.micChanged = { [weak self] in self?.usageChanged() }
 
         Task { await requestMicAccess() }
         if autoCheckUpdates { Task { await checkForUpdates(quietly: true) } }
@@ -206,7 +208,8 @@ final class AppController: ObservableObject {
         let wanted = resolvedInput()
         let virtualPresent = AudioDevices.virtualMic() != nil
         let inputChanged = pipeline.isRunning && wanted?.id != pipeline.inputDevice?.id
-        if inputChanged || virtualPresent != driverInstalled || (!pipeline.isRunning && micNeeded()) {
+        let presenceChanged = !virtualMicHidden && virtualPresent != driverInstalled
+        if inputChanged || presenceChanged || (!pipeline.isRunning && micNeeded()) {
             restart()
         }
     }
@@ -216,21 +219,15 @@ final class AppController: ObservableObject {
         installedDriverVersion = DriverManager.installedVersion
         syncHidden()
         micWatcher?.watch(inputs: inputs.map(\.id), virtualMic: AudioDevices.virtualMic()?.id)
-        if virtualMicHidden {
-            pipeline.stop()
-            driverInstalled = true
-            isIdle = true
-            errorText = nil
-            return
-        }
-        guard let virtualMic = AudioDevices.virtualMic() else {
+        let virtualMic = AudioDevices.virtualMic() // nil while hidden
+        if virtualMic == nil, !virtualMicHidden {
             pipeline.stop()
             driverInstalled = false
             errorText = PipelineError.noVirtualMic.localizedDescription
             return
         }
         driverInstalled = true
-        watchUsage(of: virtualMic.id)
+        if let virtualMic { watchUsage(of: virtualMic.id) }
 
         guard micAllowed else {
             pipeline.stop()
@@ -246,8 +243,8 @@ final class AppController: ObservableObject {
         activeInputName = input.name
 
         // Keep the real microphone closed until a call app listens to the
-        // virtual mic (or the voice training window needs it).
-        guard micNeeded(virtualMic: virtualMic.id) else {
+        // virtual mic (or voice training or the sound check needs it).
+        guard micNeeded(virtualMic: virtualMic?.id) else {
             pipeline.stop()
             isIdle = true
             errorText = models == nil ? "AI models are missing from the app bundle." : nil
@@ -300,7 +297,7 @@ final class AppController: ObservableObject {
     /// Whether the real mic should be open right now. Drivers from before this
     /// feature can't report listeners, so then the mic stays open as before.
     private func micNeeded(virtualMic: AudioDeviceID? = nil) -> Bool {
-        if enrollmentWindowOpen { return true }
+        if enrollmentWindowOpen || soundCheck.isRecording { return true }
         guard let id = virtualMic ?? AudioDevices.virtualMic()?.id else { return false }
         guard let users = AudioDevices.virtualMicUsers(id) else { return true }
         return users > 0
@@ -315,7 +312,6 @@ final class AppController: ObservableObject {
     }
 
     private func usageChanged() {
-        guard !virtualMicHidden else { return }
         let needed = micNeeded()
         if needed && !pipeline.isRunning {
             restart()
@@ -323,6 +319,11 @@ final class AppController: ObservableObject {
             pipeline.stop()
             isIdle = true
         }
+    }
+
+    func startSoundCheck() {
+        soundCheck.record()
+        if !pipeline.isRunning { soundCheck.discard() } // it failed to start; the status says why
     }
 
     func enrollmentWindowOpened() {
@@ -351,8 +352,10 @@ final class AppController: ObservableObject {
             meters.outputLevel = 0
             meters.cpuLoad = 0
             meters.latency = Latency()
+            soundCheck.stop() // keep what was recorded
             return
         }
+        soundCheck.tick()
         let levels = pipeline.takeLevels()
         // Smooth falloff for the meters.
         meters.inputLevel = max(levels.input, meters.inputLevel * 0.8)

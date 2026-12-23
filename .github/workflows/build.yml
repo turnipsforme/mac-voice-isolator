@@ -40,6 +40,11 @@ jobs:
           swiftc Tests/auto_quality/main.swift App/Sources/VoiceIsolator/SystemLoad.swift -o /tmp/auto_quality
           /tmp/auto_quality
 
+      - name: Sound check clip test
+        run: |
+          swiftc Tests/clip/main.swift App/Sources/VoiceIsolator/ClipTap.swift -o /tmp/clip
+          /tmp/clip
+
       - name: Build driver and app
         run: scripts/build.sh
 

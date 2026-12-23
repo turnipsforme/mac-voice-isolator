@@ -77,6 +77,10 @@ Then:
 2. Click **Train my voice...** and read the text for 12 seconds in a quiet room.
 3. In your call app, choose **Voice Isolator Microphone** as the microphone.
 
+To hear how you sound, click **Sound check** in the menu, talk, then press stop and play (30 s at
+most). The clip uses your current settings, stays in memory only, and is deleted with the trash
+button or when you close the menu.
+
 To remove everything: `scripts/uninstall.sh`. To install, update or remove only the driver, use
 **Settings › Driver** in the app.
 
