@@ -6,6 +6,17 @@ import Foundation
 import ServiceManagement
 import SwiftUI
 
+/// Values that change many times a second while audio runs. Kept out of AppController because
+/// every change there also redraws the menu bar icon, which is expensive.
+@MainActor
+final class Meters: ObservableObject {
+    @Published var inputLevel: Float = 0
+    @Published var outputLevel: Float = 0
+    @Published var cpuLoad: Double = 0
+    @Published var latency = AppController.Latency()
+    @Published var recordProgress: Double = 0
+}
+
 /// App state, settings and the glue between the UI and the audio pipeline.
 @MainActor
 final class AppController: ObservableObject {
@@ -42,10 +53,7 @@ final class AppController: ObservableObject {
     @Published private(set) var micAllowed = true
     @Published private(set) var modelsFound = true
     @Published private(set) var errorText: String?
-    @Published private(set) var inputLevel: Float = 0
-    @Published private(set) var outputLevel: Float = 0
-    @Published private(set) var cpuLoad: Double = 0
-    @Published private(set) var latency = Latency()
+    let meters = Meters()
     /// "Only my voice" is paused by Auto quality because the Mac is busy.
     @Published private(set) var voicePausedByAuto = false
     @Published private(set) var virtualMicHidden = AudioDevices.isVirtualMicHidden()
@@ -61,7 +69,6 @@ final class AppController: ObservableObject {
 
     // Enrollment.
     @Published private(set) var isRecording = false
-    @Published private(set) var recordProgress: Double = 0
     @Published var enrollMessage: String?
 
     @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled {
@@ -135,9 +142,6 @@ final class AppController: ObservableObject {
 
         watcher = AudioDeviceWatcher { [weak self] in
             Task { @MainActor in self?.devicesChanged() }
-        }
-        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tickMeters() }
         }
 
         micWatcher = MicWatcher { [weak self] users in self?.micUsersChanged(users) }
@@ -216,7 +220,6 @@ final class AppController: ObservableObject {
             pipeline.stop()
             driverInstalled = true
             isIdle = true
-            latency = Latency()
             errorText = nil
             return
         }
@@ -257,7 +260,7 @@ final class AppController: ObservableObject {
         do {
             try pipeline.start(input: input, output: virtualMic, models: models,
                                options: currentOptions, voiceSample: voiceSample)
-            activeInputName = input.name
+            startMeters()
             errorText = models == nil ? "AI models are missing from the app bundle." : nil
         } catch {
             errorText = error.localizedDescription
@@ -319,10 +322,6 @@ final class AppController: ObservableObject {
         } else if !needed && pipeline.isRunning && !isRecording {
             pipeline.stop()
             isIdle = true
-            inputLevel = 0
-            outputLevel = 0
-            cpuLoad = 0
-            latency = Latency()
         }
     }
 
@@ -337,20 +336,36 @@ final class AppController: ObservableObject {
         usageChanged()
     }
 
+    private func startMeters() {
+        guard meterTimer == nil else { return }
+        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tickMeters() }
+        }
+    }
+
     private func tickMeters() {
+        guard pipeline.isRunning else { // stopped, from any path: no wakeups while idle
+            meterTimer?.invalidate()
+            meterTimer = nil
+            meters.inputLevel = 0
+            meters.outputLevel = 0
+            meters.cpuLoad = 0
+            meters.latency = Latency()
+            return
+        }
         let levels = pipeline.takeLevels()
         // Smooth falloff for the meters.
-        inputLevel = max(levels.input, inputLevel * 0.8)
-        outputLevel = max(levels.output, outputLevel * 0.8)
+        meters.inputLevel = max(levels.input, meters.inputLevel * 0.8)
+        meters.outputLevel = max(levels.output, meters.outputLevel * 0.8)
         if let stats = pipeline.processor?.currentStats() {
-            cpuLoad = stats.load
+            meters.cpuLoad = stats.load
             if let modelError = stats.modelError, errorText == nil {
                 errorText = modelError
             }
             meterTicks += 1
             if meterTicks % 15 == 0 { // once a second, and only while the pipeline runs
-                latency = Latency(noiseMs: stats.noiseMs, voiceMs: stats.voiceMs, totalMs: stats.totalMs,
-                                  quality: stats.quality, workers: stats.workers)
+                meters.latency = Latency(noiseMs: stats.noiseMs, voiceMs: stats.voiceMs, totalMs: stats.totalMs,
+                                         quality: stats.quality, workers: stats.workers)
                 if isAuto, let cpu = cpuUsage.sample() {
                     let before = (autoQuality.quality, autoQuality.allowsVoice)
                     autoQuality.update(cpu: cpu, aiLoad: stats.load, thermal: ProcessInfo.processInfo.thermalState)
@@ -456,10 +471,10 @@ final class AppController: ObservableObject {
             return
         }
         isRecording = true
-        recordProgress = 0
+        meters.recordProgress = 0
         enrollMessage = nil
         processor.capture(seconds: Self.enrollSeconds) { [weak self] progress in
-            Task { @MainActor in self?.recordProgress = progress }
+            Task { @MainActor in self?.meters.recordProgress = progress }
         } completion: { [weak self] samples in
             Task { @MainActor in self?.finishEnrollment(samples) }
         }
@@ -468,7 +483,7 @@ final class AppController: ObservableObject {
     func cancelEnrollment() {
         pipeline.processor?.cancelCapture()
         isRecording = false
-        recordProgress = 0
+        meters.recordProgress = 0
     }
 
     private func finishEnrollment(_ samples: [Float]) {
