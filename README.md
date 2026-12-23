@@ -102,6 +102,8 @@ Settings, the virtual mic instead passes your real mic through unchanged.
 
 ## Limits
 
+- macOS Mic Mode "Voice Isolation" stacks Apple's filter in front of this one and can cut your
+  voice during noise. The menu warns when it is on; set Mic Mode to Standard.
 - "Only my voice" works at 16 kHz (the VoxLock model's rate), which is the same as most call apps send. Noise removal alone keeps the band of the chosen quality.
 - "Turn on noise cancelling" in the prompt makes Voice Isolator Microphone the system default mic. Apps set to a specific mic need it picked in their own settings.
 - If you and someone else talk at exactly the same time, some of their voice can leak through.
